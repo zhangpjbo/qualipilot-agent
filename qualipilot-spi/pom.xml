@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.qualipilot</groupId>
+        <artifactId>qualipilot-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>qualipilot-spi</artifactId>
+    <name>QualiPilot SPI</name>
+    <description>零重型依赖的核心领域模型与企业平台适配 SPI 接口</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-common</artifactId>
+        </dependency>
+    </dependencies>
+</project>

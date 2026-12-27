@@ -1,0 +1,78 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: qualipilot-agent
+
+  web:
+    resources:
+      static-locations: file:./web-ui/,file:../web-ui/,classpath:/static/,classpath:/META-INF/resources/
+
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/qualipilot}
+    username: ${DB_USERNAME:qualipilot}
+    password: ${DB_PASSWORD:qualipilot123}
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  ai:
+    # 默认使用 OpenAI 兼容协议：无缝切换 DeepSeek / 阿里百炼 DashScope / 硅基流动 / OpenAI / Ollama
+    openai:
+      api-key: ${OPENAI_API_KEY:sk-replace-me}
+      base-url: ${OPENAI_BASE_URL:https://api.deepseek.com}
+      chat:
+        options:
+          model: ${OPENAI_CHAT_MODEL:deepseek-chat}
+          temperature: 0.1
+      embedding:
+        options:
+          model: ${OPENAI_EMBEDDING_MODEL:text-embedding-v3}
+    mcp:
+      server:
+        name: qualipilot-dq-mcp
+        version: 1.0.0
+        type: SYNC
+        sse-message-endpoint: /mcp/message
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+knife4j:
+  enable: true
+  setting:
+    language: zh_cn
+
+qualipilot:
+  security:
+    # 数据源密码落库加密密钥（生产环境务必通过环境变量注入）
+    aes-secret: ${QUALIPILOT_AES_SECRET:QualiPilot-Dev-Secret-Key-ChangeMe}
+  guardrail:
+    max-result-rows: 100
+    query-timeout-seconds: 10
+    max-estimated-scan-rows: 5000000
+    max-agent-steps: 8
+    max-token-budget: 30000
+  rag:
+    # 若仅使用 DeepSeek Chat（无 Embedding 接口），保持 false 即自动启用全文关键词检索；
+    # 接入阿里百炼 DashScope / OpenAI / Ollama Embedding 后设为 true 开启 PGVector 混合检索
+    embedding-enabled: ${QUALIPILOT_EMBEDDING_ENABLED:false}
+  notify:
+    # 可选：配置钉钉/飞书/企微群机器人 Webhook，留空则默认日志归档
+    webhook-url: ${QUALIPILOT_NOTIFY_WEBHOOK:}
+
+logging:
+  level:
+    com.qualipilot: INFO

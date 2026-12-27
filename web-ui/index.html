@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QualiPilot-Agent | AI 数据质量治理与根因排查控制台</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">QP</div>
+        <div>
+          <div class="brand-title">QualiPilot</div>
+          <div class="brand-sub">Data Quality Multi-Agent</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="rulegen">✨ 智能建规 Agent</button>
+        <button class="nav-item" data-tab="rca">🔍 异常根因排查</button>
+        <button class="nav-item" data-tab="setup">🗄️ 数据源与标准库</button>
+        <button class="nav-item" data-tab="trace">📊 Trace 可观测</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <label class="api-label">后端 API 地址</label>
+        <input id="apiBaseInput" class="input" value="" placeholder="默认当前站点 (如 http://localhost:8080)" />
+        <a class="doc-link" href="/doc.html" target="_blank">📖 打开 Knife4j API 文档 ↗</a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <h1 id="pageTitle">智能建规 Agent（Workflow A）</h1>
+        <div id="toastBox" class="toast hidden"></div>
+      </header>
+
+      <!-- Tab 1: 智能建规 Agent -->
+      <section id="tab-rulegen" class="tab-panel active">
+        <div class="grid-2">
+          <div class="card">
+            <h3>1. 选择目标表并启动建规 Graph</h3>
+            <div class="form-row">
+              <label>数据源 ID</label>
+              <input id="rgDsId" class="input" type="number" value="1" />
+            </div>
+            <div class="form-row">
+              <label>目标表名</label>
+              <input id="rgTableName" class="input" value="demo_dw.dwd_order_detail" />
+            </div>
+            <div class="form-row">
+              <label>补充业务要求（可选）</label>
+              <textarea id="rgReq" class="textarea" rows="3" placeholder="例如：重点关注 order_id 唯一性、user_id 空值率、order_status 标准码表与金额正数校验"></textarea>
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btnStartRuleGen">🚀 启动 SSE 流式建规</button>
+              <button class="btn btn-secondary" id="btnLoadRules">刷新已生效规则</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>2. Agent 实时思考与护栏校验流（SSE）</h3>
+            <div id="rgTimeline" class="timeline">
+              <div class="empty-tip">点击左侧启动后，将实时推送 Profile → StandardRAG → RuleDraft → SqlVerify → Interrupt 步骤...</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rgApprovalCard" class="card approval-banner hidden">
+          <div class="card-header-row">
+            <div>
+              <h3>⏸️ Human-in-the-Loop：待人工审批规则草稿</h3>
+              <p class="muted">Thread ID: <code id="rgThreadId">-</code>（已通过 Checkpointer 断点持久化，勾选确认后正式入库）</p>
+            </div>
+            <div class="btn-group">
+              <input id="rgApprover" class="input input-sm" value="data_owner" placeholder="审批人" />
+              <button class="btn btn-success" id="btnApproveRules">✅ 批准勾选规则入库</button>
+              <button class="btn btn-danger" id="btnRejectRules">❌ 驳回</button>
+            </div>
+          </div>
+          <div id="rgDraftList" class="rule-list"></div>
+        </div>
+
+        <div class="card">
+          <h3>3. 已生效的数据质量规则（可一键巡检触发异常事件）</h3>
+          <div id="activeRulesContainer" class="table-wrap">
+            <div class="empty-tip">暂无规则，请先运行智能建规或点击“刷新已生效规则”。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 异常根因排查 Multi-Agent -->
+      <section id="tab-rca" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header-row">
+              <h3>1. 数据质量异常事件（Incidents）</h3>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnRefreshIncidents">刷新列表</button>
+                <button class="btn btn-warning btn-sm" id="btnMockWebhook">⚡ 模拟外部平台 Webhook 告警</button>
+              </div>
+            </div>
+            <div id="incidentList" class="incident-list">
+              <div class="empty-tip">点击“刷新列表”加载异常事件，或点击“模拟外部平台 Webhook 告警”体验 Sidecar 无侵入排查。</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>2. Multi-Agent 并行排障流（SSE）</h3>
+            <div id="rcaTimeline" class="timeline">
+              <div class="empty-tip">选择左侧任一异常事件点击“启动排查”，实时查看三路并行子 Agent（血缘 / 日志变更 / 脏数据画像）进度...</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rcaReportCard" class="card hidden">
+          <div class="card-header-row">
+            <div>
+              <h3>📋 结构化根因诊断报告（RCA Report）</h3>
+              <p class="muted">Thread ID: <code id="rcaThreadId">-</code></p>
+            </div>
+            <div class="btn-group" id="rcaApprovalActions">
+              <input id="rcaApprover" class="input input-sm" value="oncall_lead" placeholder="审批人" />
+              <input id="rcaComment" class="input input-sm" value="确认根因，推送修复工单" placeholder="审批备注" />
+              <button class="btn btn-success" id="btnApproveRca">✅ 批准推送通知/工单</button>
+            </div>
+          </div>
+          <div id="rcaReportBody"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: 数据源与知识库 -->
+      <section id="tab-setup" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <h3>1. 注册只读数据源（AES-GCM 加密落库）</h3>
+            <div class="form-row">
+              <label>名称</label>
+              <input id="dsName" class="input" value="demo-warehouse-pg" />
+            </div>
+            <div class="form-row">
+              <label>类型</label>
+              <select id="dsType" class="input">
+                <option value="POSTGRESQL">POSTGRESQL</option>
+                <option value="MYSQL">MYSQL</option>
+                <option value="CLICKHOUSE">CLICKHOUSE</option>
+                <option value="DORIS">DORIS</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>JDBC URL</label>
+              <input id="dsUrl" class="input" value="jdbc:postgresql://localhost:5432/qualipilot" />
+            </div>
+            <div class="grid-2-tight">
+              <div class="form-row">
+                <label>用户名</label>
+                <input id="dsUser" class="input" value="qualipilot" />
+              </div>
+              <div class="form-row">
+                <label>密码</label>
+                <input id="dsPass" class="input" type="password" value="qualipilot123" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>Schema 白名单（逗号分隔）</label>
+              <input id="dsSchemas" class="input" value="demo_dw,public" />
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btnCreateDs">保存数据源</button>
+              <button class="btn btn-secondary" id="btnRefreshDs">刷新数据源列表</button>
+            </div>
+            <div id="dsList" class="mini-list"></div>
+          </div>
+
+          <div class="card">
+            <h3>2. 数据标准 / 故障 Playbook 混合 RAG 知识库</h3>
+            <div class="grid-2-tight">
+              <div class="form-row">
+                <label>知识库类型</label>
+                <select id="kbType" class="input">
+                  <option value="DATA_STANDARD">DATA_STANDARD (企业数据标准)</option>
+                  <option value="INCIDENT_PLAYBOOK">INCIDENT_PLAYBOOK (历史故障复盘)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label>文档编号</label>
+                <input id="kbDocCode" class="input" value="STD-DEMO-2026" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>文档标题</label>
+              <input id="kbTitle" class="input" value="企业交易域数据质量标准规范" />
+            </div>
+            <div class="form-row">
+              <label>Markdown 内容</label>
+              <textarea id="kbContent" class="textarea" rows="6">## STD-001 交易订单主键唯一性
+order_id 必须全局唯一且不可为空，重复数必须为 0。
+
+## STD-002 用户外键完整性
+user_id 空值率必须小于等于 1% (0.01)。
+
+## STD-004 订单状态码表枚举
+order_status 合法枚举仅允许 ('PAID', 'REFUNDED', 'CANCELLED')。</textarea>
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btnIngestKb">📥 切片并入库</button>
+            </div>
+            <hr class="divider" />
+            <div class="search-bar">
+              <input id="kbSearchQuery" class="input" value="order_status 枚举 user_id 空值" placeholder="输入检索词测试混合 RAG..." />
+              <button class="btn btn-secondary" id="btnSearchKb">检索测试</button>
+            </div>
+            <div id="kbSearchResults" class="mini-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Trace 可观测 -->
+      <section id="tab-trace" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <h3>Agent 全链路执行记录（Token 成本 & 耗时）</h3>
+            <button class="btn btn-secondary btn-sm" id="btnRefreshTraces">刷新 Trace</button>
+          </div>
+          <div id="traceRunsContainer" class="table-wrap">
+            <div class="empty-tip">点击“刷新 Trace”查看历史运行记录与每步工具调用回放。</div>
+          </div>
+        </div>
+        <div id="traceStepsCard" class="card hidden">
+          <h3>步骤回放明细 — <code id="traceRunIdLabel">-</code></h3>
+          <div id="traceStepsList" class="timeline"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

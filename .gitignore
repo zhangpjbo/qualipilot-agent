@@ -1,0 +1,25 @@
+# Maven / Java
+target/
+*.jar
+*.war
+*.ear
+*.class
+*.log
+hs_err_pid*
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env & Secrets
+.env
+application-local.yml
+application-secret.yml

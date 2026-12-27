@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.qualipilot</groupId>
+        <artifactId>qualipilot-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>qualipilot-agent</artifactId>
+    <name>QualiPilot Agent</name>
+    <description>Multi-Agent Graph 编排引擎、Checkpointer 断点恢复、规则巡检引擎与全链路可观测</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-spi</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-guardrail</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-adapter-builtin</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-rag</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-mcp-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-model-openai</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+    </dependencies>
+</project>

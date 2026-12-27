@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.qualipilot</groupId>
+        <artifactId>qualipilot-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>qualipilot-eval</artifactId>
+    <name>QualiPilot Eval</name>
+    <description>Agent 自动化评测基准框架（规则校验 + LLM-as-a-Judge 根因准确率评估）</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-agent</artifactId>
+        </dependency>
+    </dependencies>
+</project>

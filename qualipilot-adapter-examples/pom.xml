@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.qualipilot</groupId>
+        <artifactId>qualipilot-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>qualipilot-adapter-examples</artifactId>
+    <name>QualiPilot Enterprise Adapter Examples</name>
+    <description>开源数据生态适配示例（DolphinScheduler / DataVines / OpenMetadata），展示 SPI 无侵入集成范式</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.qualipilot</groupId>
+            <artifactId>qualipilot-spi</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter</artifactId>
+        </dependency>
+    </dependencies>
+</project>

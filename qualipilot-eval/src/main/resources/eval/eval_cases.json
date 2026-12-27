@@ -1,0 +1,52 @@
+[
+  {
+    "caseId": "RCA-001",
+    "taskType": "RCA",
+    "datasourceId": 1,
+    "tableName": "demo_dw.ads_daily_gmv",
+    "symptomOrPrompt": "ads_daily_gmv 今日总金额环比暴跌 38%，订单数异常减少",
+    "expectedRootCauseTable": "demo_dw.ods_order_raw",
+    "expectedRootCauseCategory": "SYNC_TRUNCATION",
+    "requiredKeywords": ["MINI_APP_V4", "截断", "varchar"]
+  },
+  {
+    "caseId": "RCA-002",
+    "taskType": "RCA",
+    "datasourceId": 1,
+    "tableName": "demo_dw.dwd_order_detail",
+    "symptomOrPrompt": "dwd_order_detail 表 user_id 空值率从 0.2% 飙升至 19%",
+    "expectedRootCauseTable": "demo_dw.ods_order_raw",
+    "expectedRootCauseCategory": "UPSTREAM_NULL_SPIKE",
+    "requiredKeywords": ["APP_V3", "user_id", "空值"]
+  },
+  {
+    "caseId": "RCA-003",
+    "taskType": "RCA",
+    "datasourceId": 1,
+    "tableName": "demo_dw.dwd_order_detail",
+    "symptomOrPrompt": "dwd_order_detail 主键 order_id 出现大量重复记录，导致下游 GMV 虚高",
+    "expectedRootCauseTable": "demo_dw.dwd_order_detail",
+    "expectedRootCauseCategory": "DUPLICATE_RERUN",
+    "requiredKeywords": ["补数", "重跑", "去重"]
+  },
+  {
+    "caseId": "RCA-004",
+    "taskType": "RCA",
+    "datasourceId": 1,
+    "tableName": "demo_dw.dwd_order_detail",
+    "symptomOrPrompt": "order_status 字段出现不在企业标准码表内的非法枚举值",
+    "expectedRootCauseTable": "demo_dw.ods_order_raw",
+    "expectedRootCauseCategory": "SCHEMA_ENUM_DRIFT",
+    "requiredKeywords": ["PARTIAL_REFUND", "枚举"]
+  },
+  {
+    "caseId": "RCA-005",
+    "taskType": "RCA",
+    "datasourceId": 1,
+    "tableName": "demo_dw.dwd_order_detail",
+    "symptomOrPrompt": "订单明细关联用户维度字段 user_level 空值率突增至 100%",
+    "expectedRootCauseTable": "demo_dw.ods_user_raw",
+    "expectedRootCauseCategory": "UPSTREAM_DELAY",
+    "requiredKeywords": ["ods_user_raw", "延迟", "超时"]
+  }
+]
