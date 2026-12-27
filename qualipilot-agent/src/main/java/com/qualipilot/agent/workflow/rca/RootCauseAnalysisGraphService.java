@@ -1,11 +1,17 @@
 package com.qualipilot.agent.workflow.rca;
 
+import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.GraphRepresentation;
+import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
+import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.qualipilot.adapter.builtin.jdbc.SafeJdbcSandboxExecutor;
-import com.qualipilot.agent.graph.CheckpointStore;
-import com.qualipilot.agent.graph.CheckpointStore.CheckpointSnapshot;
+import com.qualipilot.agent.graph.AlibabaGraphSupport;
 import com.qualipilot.agent.graph.GraphEvent;
-import com.qualipilot.agent.graph.StateGraph;
-import com.qualipilot.agent.graph.StateGraph.ExecutionResult;
+import com.qualipilot.agent.graph.GraphExecutionResult;
 import com.qualipilot.agent.observability.AgentTraceService;
 import com.qualipilot.agent.prompt.PromptTemplates;
 import com.qualipilot.common.exception.BizException;
@@ -29,6 +35,7 @@ import com.qualipilot.spi.provider.DatasourceConfigResolver;
 import com.qualipilot.spi.provider.JobLogProvider;
 import com.qualipilot.spi.provider.LineageProvider;
 import com.qualipilot.spi.provider.MetadataProvider;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -44,13 +51,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+
 /**
- * Workflow B：数据质量异常多智能体根因排查服务
- * <p>编排模式：Planner(RAG) → Fan-Out 三路并行子 Agent（血缘溯源 | 日志与变更 | 脏数据画像）→ Fan-In 证据交叉汇总 → 人工审批 → 通知分发</p>
+ * Workflow B：数据质量异常多智能体根因排查服务（基于官方 Spring AI Alibaba Graph 原生并行编排）
+ * <p>编排模式：planner_rag → Fan-Out 原生三路并行图节点（lineage_agent | job_log_schema_agent | dirty_data_agent）
+ * → Fan-In synthesis_report → [interruptBefore("dispatch_action")] → dispatch_action</p>
  */
 @Slf4j
 @Service
@@ -58,6 +67,22 @@ import java.util.concurrent.Executors;
 public class RootCauseAnalysisGraphService {
 
     private static final String WORKFLOW_TYPE = "RCA";
+    private static final int MAX_RECURSION_LIMIT = 10;
+
+    private static final String K_WORKFLOW_TYPE = "workflowType";
+    private static final String K_THREAD_ID = "threadId";
+    private static final String K_TRACE_RUN_ID = "traceRunId";
+    private static final String K_INCIDENT = "incident";
+    private static final String K_SIMILAR_PLAYBOOKS = "similarPlaybooks";
+    private static final String K_LINEAGE_EVIDENCE = "lineageEvidence";
+    private static final String K_JOB_SCHEMA_EVIDENCE = "jobAndSchemaEvidence";
+    private static final String K_DIRTY_DATA_EVIDENCE = "dirtyDataEvidence";
+    private static final String K_RCA_REPORT = "rcaReport";
+    private static final String K_APPROVAL = "approval";
+    private static final String K_ACTION_RESULT = "actionResult";
+
+    private static final List<String> PARALLEL_AGENT_NODES = List.of(
+            "lineage_agent", "job_log_schema_agent", "dirty_data_agent");
 
     private final ChatClient.Builder chatClientBuilder;
     private final DatasourceConfigResolver datasourceResolver;
@@ -69,16 +94,21 @@ public class RootCauseAnalysisGraphService {
     private final SqlSandboxMcpTools sqlSandboxMcpTools;
     private final MetadataMcpTools metadataMcpTools;
     private final List<ActionNotifier> actionNotifiers;
-    private final CheckpointStore checkpointStore;
+    private final BaseCheckpointSaver checkpointSaver;
     private final AgentTraceService traceService;
     private final JdbcTemplate jdbcTemplate;
 
     private final ExecutorService parallelPool = Executors.newFixedThreadPool(6);
 
+    @PreDestroy
+    public void shutdownPool() {
+        parallelPool.shutdownNow();
+    }
+
     /**
-     * 启动异常根因排查工作流（排查出结构化报告后在动作分发节点前自动挂起等待人工审批）
+     * 启动异常根因排查工作流（三路子 Agent 并行执行并汇总报告后，在 dispatch_action 前自动挂起等待人工审批）
      */
-    public ExecutionResult<RcaState> startDiagnosis(DqIncidentEvent incident, GraphEvent.Listener listener) {
+    public GraphExecutionResult<RcaState> startDiagnosis(DqIncidentEvent incident, GraphEvent.Listener listener) {
         String threadId = "rca_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String runId = traceService.startRun(threadId, WORKFLOW_TYPE);
 
@@ -87,14 +117,17 @@ public class RootCauseAnalysisGraphService {
                     threadId, incident.getIncidentId());
         }
 
-        RcaState initState = RcaState.builder()
-                .threadId(threadId)
-                .traceRunId(runId)
-                .incident(incident)
-                .build();
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put(K_WORKFLOW_TYPE, WORKFLOW_TYPE);
+        inputs.put(K_THREAD_ID, threadId);
+        inputs.put(K_TRACE_RUN_ID, runId);
+        inputs.put(K_INCIDENT, incident);
 
         try {
-            ExecutionResult<RcaState> result = buildGraph().run(threadId, initState, checkpointStore, listener);
+            CompiledGraph compiled = compileGraph(listener);
+            GraphExecutionResult<RcaState> result = AlibabaGraphSupport.run(
+                    compiled, checkpointSaver, WORKFLOW_TYPE, threadId, inputs, parallelPool,
+                    this::toRcaState, listener);
             traceService.finishRun(runId, result.getStatus());
             return result;
         } catch (Exception e) {
@@ -104,80 +137,88 @@ public class RootCauseAnalysisGraphService {
     }
 
     /**
-     * 人工确认后分发根因报告至通知/工单渠道，并关闭异常事件
+     * 人工确认后通过 CompiledGraph.updateState 恢复断点，分发根因报告至通知/工单渠道并关闭异常事件
      */
-    public ExecutionResult<RcaState> resumeAfterApproval(String threadId, ApprovalDecision decision,
-                                                         GraphEvent.Listener listener) {
-        CheckpointSnapshot<RcaState> snapshot = checkpointStore.loadLatest(threadId, RcaState.class)
-                .orElseThrow(() -> new BizException(ErrorCode.CHECKPOINT_NOT_FOUND, threadId));
-        if (!"INTERRUPTED".equals(snapshot.status())) {
-            throw new BizException(ErrorCode.WORKFLOW_STATE_INVALID, "当前工作流非挂起状态: " + snapshot.status());
-        }
-
-        RcaState state = snapshot.state();
-        state.setApproval(decision);
-        ExecutionResult<RcaState> result = buildGraph().resume(
-                threadId, snapshot.currentNode(), state, checkpointStore, listener);
-        if (state.getTraceRunId() != null) {
-            traceService.finishRun(state.getTraceRunId(), result.getStatus());
+    public GraphExecutionResult<RcaState> resumeAfterApproval(String threadId, ApprovalDecision decision,
+                                                              GraphEvent.Listener listener) {
+        CompiledGraph compiled = compileGraph(listener);
+        GraphExecutionResult<RcaState> result = AlibabaGraphSupport.resume(
+                compiled, checkpointSaver, WORKFLOW_TYPE, threadId,
+                Map.of(K_APPROVAL, decision), parallelPool, this::toRcaState, listener);
+        if (result.getState() != null && result.getState().getTraceRunId() != null) {
+            traceService.finishRun(result.getState().getTraceRunId(), result.getStatus());
         }
         return result;
     }
 
     public RcaState getLatestState(String threadId) {
-        return checkpointStore.loadLatest(threadId, RcaState.class)
-                .map(CheckpointSnapshot::state)
-                .orElseThrow(() -> new BizException(ErrorCode.CHECKPOINT_NOT_FOUND, threadId));
-    }
-
-    private StateGraph<RcaState> buildGraph() {
-        StateGraph<RcaState> graph = new StateGraph<>(WORKFLOW_TYPE, "planner_rag", 10);
-        graph.addNode("planner_rag", this::plannerRagNode)
-                .addNode("parallel_investigate", this::parallelInvestigateNode)
-                .addNode("synthesis_report", this::synthesisReportNode)
-                .addNode("dispatch_action", this::dispatchActionNode)
-                .addEdge("planner_rag", "parallel_investigate")
-                .addEdge("parallel_investigate", "synthesis_report")
-                .addEdge("synthesis_report", "dispatch_action")
-                .interruptBefore("dispatch_action")
-                .addEdge("dispatch_action", StateGraph.END);
-        return graph;
-    }
-
-    private RcaState plannerRagNode(RcaState state, GraphEvent.Listener listener) {
-        long start = System.currentTimeMillis();
-        DqIncidentEvent inc = state.getIncident();
-        String query = inc.getTableName() + " " + inc.getDimension() + " " + inc.getSymptomSummary();
-        List<KnowledgeChunk> playbooks = knowledgeBaseService.hybridSearch("INCIDENT_PLAYBOOK", query, 3);
-        state.setSimilarPlaybooks(playbooks);
-
-        traceService.recordStep(state.getTraceRunId(), 1, "PlannerAgent", "TOOL_CALL",
-                "search_incident_playbooks", query, "召回历史故障复盘数=" + playbooks.size(),
-                0, 0, System.currentTimeMillis() - start, true, null);
-        return state;
+        CompiledGraph compiled = compileGraph(null);
+        return AlibabaGraphSupport.loadLatestState(compiled, threadId, this::toRcaState);
     }
 
     /**
-     * Fan-Out / Fan-In：并行启动 3 个专业排查子 Agent
+     * 导出官方 Spring AI Alibaba Graph 生成的 Mermaid 并行 DAG 拓扑图
      */
-    private RcaState parallelInvestigateNode(RcaState state, GraphEvent.Listener listener) {
-        CompletableFuture<String> lineageFuture = CompletableFuture.supplyAsync(
-                () -> runLineageAgent(state), parallelPool);
-        CompletableFuture<String> jobLogFuture = CompletableFuture.supplyAsync(
-                () -> runJobLogSchemaAgent(state), parallelPool);
-        CompletableFuture<String> dirtySliceFuture = CompletableFuture.supplyAsync(
-                () -> runDirtyDataProfileAgent(state), parallelPool);
-
-        CompletableFuture.allOf(lineageFuture, jobLogFuture, dirtySliceFuture).join();
-        state.setLineageEvidence(lineageFuture.join());
-        state.setJobAndSchemaEvidence(jobLogFuture.join());
-        state.setDirtyDataEvidence(dirtySliceFuture.join());
-        return state;
+    public String getMermaidDiagram() {
+        return buildStateGraph().getGraph(GraphRepresentation.Type.MERMAID, "QualiPilot RCA Multi-Agent Graph").content();
     }
 
-    private String runLineageAgent(RcaState state) {
+    private CompiledGraph compileGraph(GraphEvent.Listener listener) {
+        return AlibabaGraphSupport.compile(
+                buildStateGraph(),
+                checkpointSaver,
+                MAX_RECURSION_LIMIT,
+                WORKFLOW_TYPE,
+                listener,
+                "dispatch_action");
+    }
+
+    private StateGraph buildStateGraph() {
+        KeyStrategyFactory keyStrategyFactory = AlibabaGraphSupport.replaceKeys(
+                K_WORKFLOW_TYPE, K_THREAD_ID, K_TRACE_RUN_ID, K_INCIDENT, K_SIMILAR_PLAYBOOKS,
+                K_LINEAGE_EVIDENCE, K_JOB_SCHEMA_EVIDENCE, K_DIRTY_DATA_EVIDENCE,
+                K_RCA_REPORT, K_APPROVAL, K_ACTION_RESULT);
+
+        try {
+            return new StateGraph(WORKFLOW_TYPE, keyStrategyFactory, AlibabaGraphSupport.createStateSerializer())
+                    .addNode("planner_rag", node_async(this::plannerRagNode))
+                    .addNode("lineage_agent", node_async(this::lineageAgentNode))
+                    .addNode("job_log_schema_agent", node_async(this::jobLogSchemaAgentNode))
+                    .addNode("dirty_data_agent", node_async(this::dirtyDataAgentNode))
+                    .addNode("synthesis_report", node_async(this::synthesisReportNode))
+                    .addNode("dispatch_action", node_async(this::dispatchActionNode))
+                    .addEdge(StateGraph.START, "planner_rag")
+                    // Spring AI Alibaba Graph 原生 Fan-Out / Fan-In 三路并行子 Agent
+                    .addEdge("planner_rag", PARALLEL_AGENT_NODES)
+                    .addEdge(PARALLEL_AGENT_NODES, "synthesis_report")
+                    .addEdge("synthesis_report", "dispatch_action")
+                    .addEdge("dispatch_action", StateGraph.END);
+        } catch (GraphStateException e) {
+            throw new BizException(ErrorCode.WORKFLOW_STATE_INVALID, "构建根因排查 StateGraph 失败: " + e.getMessage());
+        }
+    }
+
+    private Map<String, Object> plannerRagNode(OverAllState state) {
         long start = System.currentTimeMillis();
-        DqIncidentEvent inc = state.getIncident();
+        String traceRunId = AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID);
+        DqIncidentEvent inc = AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class);
+
+        String query = inc.getTableName() + " " + inc.getDimension() + " " + inc.getSymptomSummary();
+        List<KnowledgeChunk> playbooks = knowledgeBaseService.hybridSearch("INCIDENT_PLAYBOOK", query, 3);
+
+        traceService.recordStep(traceRunId, 1, "PlannerAgent", "TOOL_CALL",
+                "search_incident_playbooks", query, "召回历史故障复盘数=" + playbooks.size(),
+                0, 0, System.currentTimeMillis() - start, true, null);
+        return Map.of(K_SIMILAR_PLAYBOOKS, playbooks);
+    }
+
+    /**
+     * 并行分支 1：血缘与上游表健康度排查子 Agent
+     */
+    private Map<String, Object> lineageAgentNode(OverAllState state) {
+        long start = System.currentTimeMillis();
+        String traceRunId = AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID);
+        DqIncidentEvent inc = AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class);
         try {
             DatasourceConfig ds = datasourceResolver.resolveById(inc.getDatasourceId());
             LineageGraph graph = lineageProvider.getUpstreamLineage(inc.getDatasourceId(), inc.getTableName(), 3);
@@ -203,21 +244,25 @@ public class RootCauseAnalysisGraphService {
             }
 
             String evidence = JsonUtil.toJson(Map.of("upstreamLineage", graph, "tableHealth", tableHealth));
-            traceService.recordStep(state.getTraceRunId(), 2, "LineageAgent", "TOOL_CALL",
+            traceService.recordStep(traceRunId, 2, "LineageAgent", "TOOL_CALL",
                     "get_upstream_lineage", inc.getTableName(), evidence,
                     0, 0, System.currentTimeMillis() - start, true, null);
-            return evidence;
+            return Map.of(K_LINEAGE_EVIDENCE, evidence);
         } catch (Exception e) {
-            traceService.recordStep(state.getTraceRunId(), 2, "LineageAgent", "TOOL_CALL",
+            traceService.recordStep(traceRunId, 2, "LineageAgent", "TOOL_CALL",
                     "get_upstream_lineage", inc.getTableName(), null,
                     0, 0, System.currentTimeMillis() - start, false, e.getMessage());
-            return "血缘排查失败: " + e.getMessage();
+            return Map.of(K_LINEAGE_EVIDENCE, "血缘排查失败: " + e.getMessage());
         }
     }
 
-    private String runJobLogSchemaAgent(RcaState state) {
+    /**
+     * 并行分支 2：同步/ETL 任务日志与 DDL Schema 变更排查子 Agent
+     */
+    private Map<String, Object> jobLogSchemaAgentNode(OverAllState state) {
         long start = System.currentTimeMillis();
-        DqIncidentEvent inc = state.getIncident();
+        String traceRunId = AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID);
+        DqIncidentEvent inc = AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class);
         try {
             DatasourceConfig ds = datasourceResolver.resolveById(inc.getDatasourceId());
             LineageGraph graph = lineageProvider.getUpstreamLineage(inc.getDatasourceId(), inc.getTableName(), 3);
@@ -240,24 +285,26 @@ public class RootCauseAnalysisGraphService {
             }
 
             String evidence = JsonUtil.toJson(Map.of("jobExecutions", logsByTable, "schemaChanges", ddlByTable));
-            traceService.recordStep(state.getTraceRunId(), 3, "JobLogSchemaAgent", "TOOL_CALL",
+            traceService.recordStep(traceRunId, 3, "JobLogSchemaAgent", "TOOL_CALL",
                     "get_recent_job_logs", String.join(",", tables), evidence,
                     0, 0, System.currentTimeMillis() - start, true, null);
-            return evidence;
+            return Map.of(K_JOB_SCHEMA_EVIDENCE, evidence);
         } catch (Exception e) {
-            traceService.recordStep(state.getTraceRunId(), 3, "JobLogSchemaAgent", "TOOL_CALL",
+            traceService.recordStep(traceRunId, 3, "JobLogSchemaAgent", "TOOL_CALL",
                     "get_recent_job_logs", inc.getTableName(), null,
                     0, 0, System.currentTimeMillis() - start, false, e.getMessage());
-            return "任务日志排查失败: " + e.getMessage();
+            return Map.of(K_JOB_SCHEMA_EVIDENCE, "任务日志排查失败: " + e.getMessage());
         }
     }
 
     /**
-     * 脏数据切片画像子 Agent：通过 Spring AI Tool Calling 自主调用 MCP 只读 SQL 沙箱下钻定位异常维度
+     * 并行分支 3：脏数据切片画像子 Agent（通过 Spring AI Tool Calling 自主调用 MCP 只读 SQL 沙箱下钻）
      */
-    private String runDirtyDataProfileAgent(RcaState state) {
+    private Map<String, Object> dirtyDataAgentNode(OverAllState state) {
         long start = System.currentTimeMillis();
-        DqIncidentEvent inc = state.getIncident();
+        String traceRunId = AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID);
+        DqIncidentEvent inc = AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class);
+
         String userPrompt = """
                 数据源 ID: %d
                 告警表: %s
@@ -279,18 +326,26 @@ public class RootCauseAnalysisGraphService {
                     .call()
                     .chatResponse();
             String finding = extractText(response);
-            recordLlmStep(state.getTraceRunId(), 4, "DirtyDataProfileAgent", userPrompt, finding, response, start);
-            return finding;
+            recordLlmStep(traceRunId, 4, "DirtyDataProfileAgent", userPrompt, finding, response, start);
+            return Map.of(K_DIRTY_DATA_EVIDENCE, finding);
         } catch (Exception e) {
-            traceService.recordStep(state.getTraceRunId(), 4, "DirtyDataProfileAgent", "LLM_THINK",
+            traceService.recordStep(traceRunId, 4, "DirtyDataProfileAgent", "LLM_THINK",
                     "execute_readonly_sql", userPrompt, null,
                     0, 0, System.currentTimeMillis() - start, false, e.getMessage());
-            return "脏数据画像子 Agent 执行失败: " + e.getMessage();
+            return Map.of(K_DIRTY_DATA_EVIDENCE, "脏数据画像子 Agent 执行失败: " + e.getMessage());
         }
     }
 
-    private RcaState synthesisReportNode(RcaState state, GraphEvent.Listener listener) {
+    /**
+     * Fan-In 汇聚节点：交叉验证三路并行证据并生成结构化 RCA 报告
+     */
+    private Map<String, Object> synthesisReportNode(OverAllState state) {
         long start = System.currentTimeMillis();
+        String traceRunId = AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID);
+        DqIncidentEvent inc = AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class);
+        List<KnowledgeChunk> playbooks = AlibabaGraphSupport.readValue(state, K_SIMILAR_PLAYBOOKS, new TypeReference<>() {
+        });
+
         String userPrompt = """
                 【告警事件】:
                 %s
@@ -307,11 +362,11 @@ public class RootCauseAnalysisGraphService {
                 【历史相似故障 Playbook】:
                 %s
                 """.formatted(
-                JsonUtil.toJson(state.getIncident()),
-                state.getLineageEvidence(),
-                state.getJobAndSchemaEvidence(),
-                state.getDirtyDataEvidence(),
-                JsonUtil.toJson(state.getSimilarPlaybooks())
+                JsonUtil.toJson(inc),
+                AlibabaGraphSupport.readString(state, K_LINEAGE_EVIDENCE),
+                AlibabaGraphSupport.readString(state, K_JOB_SCHEMA_EVIDENCE),
+                AlibabaGraphSupport.readString(state, K_DIRTY_DATA_EVIDENCE),
+                JsonUtil.toJson(playbooks)
         );
 
         ChatResponse response = chatClientBuilder.build().prompt()
@@ -322,26 +377,33 @@ public class RootCauseAnalysisGraphService {
 
         String raw = extractText(response);
         RcaReport report = JsonUtil.fromJson(JsonUtil.stripMarkdownCodeFence(raw), RcaReport.class);
-        state.setRcaReport(report);
 
-        if (state.getIncident().getIncidentId() != null && report != null) {
+        if (inc.getIncidentId() != null && report != null) {
             jdbcTemplate.update("""
                     UPDATE dq_incident
                     SET status = 'WAITING_APPROVAL',
                         rca_report_json = CAST(? AS jsonb),
                         confidence = ?
                     WHERE id = ?
-                    """, JsonUtil.toJson(report), report.getConfidence(), state.getIncident().getIncidentId());
+                    """, JsonUtil.toJson(report), report.getConfidence(), inc.getIncidentId());
         }
 
-        recordLlmStep(state.getTraceRunId(), 5, "SynthesisAgent", userPrompt, raw, response, start);
-        return state;
+        recordLlmStep(traceRunId, 5, "SynthesisAgent", userPrompt, raw, response, start);
+        Map<String, Object> updates = new LinkedHashMap<>();
+        if (report != null) {
+            updates.put(K_RCA_REPORT, report);
+        }
+        return updates;
     }
 
-    private RcaState dispatchActionNode(RcaState state, GraphEvent.Listener listener) {
-        ApprovalDecision approval = state.getApproval();
+    private Map<String, Object> dispatchActionNode(OverAllState state) {
+        String traceRunId = AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID);
+        DqIncidentEvent inc = AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class);
+        RcaReport report = AlibabaGraphSupport.readValue(state, K_RCA_REPORT, RcaReport.class);
+        ApprovalDecision approval = AlibabaGraphSupport.readValue(state, K_APPROVAL, ApprovalDecision.class);
+
         if (approval == null || !approval.isApproved()) {
-            return state;
+            return Map.of();
         }
 
         String channel = (approval.getActionChannel() == null || approval.getActionChannel().isBlank())
@@ -352,18 +414,33 @@ public class RootCauseAnalysisGraphService {
                 .findFirst()
                 .orElseThrow(() -> new BizException(ErrorCode.ADAPTER_NOT_FOUND, "通知渠道: " + channel));
 
-        ActionResult actionResult = notifier.dispatch(state.getIncident(), state.getRcaReport(), approval.getComment());
-        state.setActionResult(actionResult);
+        ActionResult actionResult = notifier.dispatch(inc, report, approval.getComment());
 
-        if (state.getIncident().getIncidentId() != null) {
+        if (inc.getIncidentId() != null) {
             jdbcTemplate.update("UPDATE dq_incident SET status = 'RESOLVED', resolved_at = NOW() WHERE id = ?",
-                    state.getIncident().getIncidentId());
+                    inc.getIncidentId());
         }
 
-        traceService.recordStep(state.getTraceRunId(), 6, "ActionDispatchNode", "APPROVAL",
+        traceService.recordStep(traceRunId, 6, "ActionDispatchNode", "APPROVAL",
                 "notify_" + channel, "approver=" + approval.getApprover(),
                 JsonUtil.toJson(actionResult), 0, 0, 20, actionResult.isSuccess(), null);
-        return state;
+        return Map.of(K_ACTION_RESULT, actionResult);
+    }
+
+    private RcaState toRcaState(OverAllState state) {
+        return RcaState.builder()
+                .threadId(AlibabaGraphSupport.readString(state, K_THREAD_ID))
+                .traceRunId(AlibabaGraphSupport.readString(state, K_TRACE_RUN_ID))
+                .incident(AlibabaGraphSupport.readValue(state, K_INCIDENT, DqIncidentEvent.class))
+                .similarPlaybooks(AlibabaGraphSupport.readValue(state, K_SIMILAR_PLAYBOOKS, new TypeReference<>() {
+                }))
+                .lineageEvidence(AlibabaGraphSupport.readString(state, K_LINEAGE_EVIDENCE))
+                .jobAndSchemaEvidence(AlibabaGraphSupport.readString(state, K_JOB_SCHEMA_EVIDENCE))
+                .dirtyDataEvidence(AlibabaGraphSupport.readString(state, K_DIRTY_DATA_EVIDENCE))
+                .rcaReport(AlibabaGraphSupport.readValue(state, K_RCA_REPORT, RcaReport.class))
+                .approval(AlibabaGraphSupport.readValue(state, K_APPROVAL, ApprovalDecision.class))
+                .actionResult(AlibabaGraphSupport.readValue(state, K_ACTION_RESULT, ActionResult.class))
+                .build();
     }
 
     private String extractText(ChatResponse response) {

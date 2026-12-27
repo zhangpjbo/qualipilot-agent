@@ -1,6 +1,6 @@
 package com.qualipilot.web.controller;
 
-import com.qualipilot.agent.graph.StateGraph.ExecutionResult;
+import com.qualipilot.agent.graph.GraphExecutionResult;
 import com.qualipilot.agent.workflow.rca.RcaState;
 import com.qualipilot.agent.workflow.rca.RootCauseAnalysisGraphService;
 import com.qualipilot.common.exception.BizException;
@@ -65,7 +65,7 @@ public class WebhookController {
             return Result.ok(Map.of("incidentId", incidentId, "status", "OPEN"));
         }
 
-        ExecutionResult<RcaState> result = rcaGraphService.startDiagnosis(event, null);
+        GraphExecutionResult<RcaState> result = rcaGraphService.startDiagnosis(event, null);
         return Result.ok(result);
     }
 }

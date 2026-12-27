@@ -1,7 +1,7 @@
 package com.qualipilot.eval.runner;
 
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.qualipilot.agent.graph.StateGraph.ExecutionResult;
+import com.qualipilot.agent.graph.GraphExecutionResult;
 import com.qualipilot.agent.workflow.rca.RcaState;
 import com.qualipilot.agent.workflow.rca.RootCauseAnalysisGraphService;
 import com.qualipilot.common.util.JsonUtil;
@@ -56,7 +56,7 @@ public class EvalBenchmarkRunner {
                     .occurredAt(OffsetDateTime.now())
                     .build();
 
-            ExecutionResult<RcaState> res = rcaGraphService.startDiagnosis(event, null);
+            GraphExecutionResult<RcaState> res = rcaGraphService.startDiagnosis(event, null);
             long latency = System.currentTimeMillis() - start;
             latencySum += latency;
 

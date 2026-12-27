@@ -29,14 +29,14 @@
 └──────────────────────────────────────┬───────────────────────────────────────┘
                                        │
 ┌──────────────────────────────────────▼───────────────────────────────────────┐
-│              Multi-Agent 编排层 (Spring AI + 自研轻量 StateGraph)              │
+│        Multi-Agent 编排层 (Spring AI 1.1 + Spring AI Alibaba Graph)           │
 │  ┌──────────────────────────────┐    ┌────────────────────────────────────┐  │
 │  │ Workflow A: 智能建规 Graph    │    │ Workflow B: 异常根因排查 Graph       │  │
 │  │ Profile→RAG→Draft→Verify(自愈)│    │ Planner→[血缘|日志变更|脏数据画像]并行 │  │
 │  │       → Interrupt → Persist  │    │       → Synthesis → Interrupt      │  │
 │  └──────────────┬───────────────┘    └─────────────────┬──────────────────┘  │
 │                 └──────────────────┬───────────────────┘                     │
-│     [ PostgresCheckpointStore 断点 ]  [ 循环/步数/Token 熔断器 ]  [ Trace 追踪 ] │
+│  [ PostgresCheckpointSaver 断点 ] [ recursionLimit 熔断 ] [ Lifecycle→SSE ]   │
 └────────────────────────────────────┬─────────────────────────────────────────┘
                                      │ 标准 MCP 协议 / 内嵌工具调用
 ┌────────────────────────────────────▼─────────────────────────────────────────┐
@@ -72,8 +72,8 @@
 | 分类 | 技术选型 | 说明 |
 | :--- | :--- | :--- |
 | 运行环境 | Java 17 + Maven 3.9+ | 现代 Java LTS，采用多模块 Maven 工程结构 |
-| 应用框架 | Spring Boot 3.4.4 + Spring MVC (SSE) + MyBatis-Plus 3.5.10 + Knife4j 5.0 | 流式输出 Agent 思考过程与审批卡片，内置 OpenAPI 3.1 文档与调试界面 |
-| AI 编排 | Spring AI 1.0.0 + **自研轻量 `StateGraph` 编排引擎** | 支持 OpenAI 兼容协议（DeepSeek / 通义千问 / OpenAI / Ollama）与标准 MCP；参考 LangGraph / Spring AI Alibaba Graph 思想自研强类型 `StateGraph<S>`（条件回环、最大步数熔断、`interruptBefore` 人工审批挂起 + `PostgresCheckpointStore` 断点恢复）及 `CompletableFuture` 并行子 Agent |
+| 应用框架 | Spring Boot 3.5.8 + Spring MVC (SSE) + MyBatis-Plus 3.5.12 + Knife4j 5.0 | 流式输出 Agent 思考过程与审批卡片，内置 OpenAPI 3.1 文档与调试界面 |
+| AI 编排 | Spring AI 1.1.2 + **Spring AI Alibaba Graph 1.1.2.4** | 基于官方 `com.alibaba.cloud.ai:spring-ai-alibaba-graph-core`（`StateGraph` / `CompiledGraph` / `OverAllState` / 原生并行 Fan-Out & Fan-In 节点 / `interruptBefore` + 自定义 `PostgresCheckpointSaver` / `GraphLifecycleListener` / Mermaid 拓扑导出） |
 | 工具协议 | **MCP (Model Context Protocol)** | 标准 Tool 协议，同时支持内部调用与外部客户端（Cursor/Claude Desktop）挂载 |
 | SQL 解析 | **JSqlParser 4.9** | 用于 SQL 只读 AST 静态审查、拦截高危写语句与函数、自动改写 `LIMIT` 及 SQL 表级血缘提取 |
 | 数据存储 | PostgreSQL 16+（可选 **pgvector** 扩展）+ Flyway | 单库承载业务表、状态断点、Trace 日志与知识检索；检测到 `pgvector` 时开启向量+全文 RRF 混合检索，未安装 `pgvector` 时自动降级为全文关键词检索 |
@@ -101,7 +101,7 @@ qualipilot-agent/
 ├── qualipilot-adapter-examples/      # 开源生态示例适配器（DolphinScheduler / DataVines / OpenMetadata）
 ├── qualipilot-rag/                   # 数据标准 & 历史故障案例的 Markdown 切片与混合检索（PGVector + 全文 RRF）
 ├── qualipilot-mcp-server/            # 封装 10 个标准 MCP Server Tools（元数据/SQL沙箱/血缘日志/RAG）
-├── qualipilot-agent/                 # 自研 StateGraph 编排引擎、PostgresCheckpointStore、规则巡检引擎与 Trace 服务
+├── qualipilot-agent/                 # Spring AI Alibaba Graph 编排、PostgresCheckpointSaver、规则巡检引擎与 Trace 服务
 ├── qualipilot-web/                   # Spring Boot 启动入口、MyBatis-Plus DAO、REST/SSE 控制器与 Webhook 入口
 ├── qualipilot-eval/                  # 自动化评测框架与基准测试集（内置 5 类故障用例 + LLM-as-a-Judge）
 ├── demo-env/                         # Docker Compose + 模拟数仓 (ODS→DWD→ADS) + 5 类故障注入脚本
@@ -117,7 +117,7 @@ qualipilot-agent/
 
 ### 5.1 Workflow A：智能建规闭环（`RuleGenerationGraphService`）
 
-基于自研 `StateGraph<RuleGenState>` 编排，核心状态对象位于 `com.qualipilot.agent.workflow.rulegen.RuleGenState`：
+基于官方 **Spring AI Alibaba Graph**（`com.alibaba.cloud.ai.graph.StateGraph` + `OverAllState` + `AlibabaGraphSupport`）编排，对外状态视图对象位于 `com.qualipilot.agent.workflow.rulegen.RuleGenState`：
 
 ```java
 @Data
@@ -158,7 +158,7 @@ public class RuleGenState {
    │                                                                                  │
    │                                  ◄───────────────────────────────────────────────┘
    ▼ 全部通过（或达到最大重试上限）
-【interruptBefore("persist_rules") 挂起】── PostgresCheckpointStore 持久化断点，前端展示审批卡片
+【interruptBefore("persist_rules") 挂起】── PostgresCheckpointSaver 持久化断点，前端展示审批卡片；审批后经 CompiledGraph.updateState 恢复
    │
    ├── 人工驳回 / 取消 ──► [END]
    ▼ 人工批准（支持勾选子集）
@@ -172,7 +172,7 @@ public class RuleGenState {
 
 ### 5.2 Workflow B：异常根因排查闭环（`RootCauseAnalysisGraphService`）
 
-当内置巡检引擎（`DqRuleEngineService`）或外部质量平台 Webhook 上报 `DqIncidentEvent` 时触发，基于自研 `StateGraph<RcaState>` + `CompletableFuture` 三路并行子 Agent 编排。
+当内置巡检引擎（`DqRuleEngineService`）或外部质量平台 Webhook 上报 `DqIncidentEvent` 时触发，基于官方 **Spring AI Alibaba Graph** 原生三路并行 Fan-Out / Fan-In 边（`addEdge("planner_rag", List.of("lineage_agent", "job_log_schema_agent", "dirty_data_agent"))` → `addEdge(..., "synthesis_report")`）编排。
 
 #### 状态对象 `RcaState`
 ```java
@@ -202,14 +202,14 @@ public class RcaState {
    • RAG 检索历史相似故障 Playbook，为子 Agent 注入先验排查提示
    │
    ├─────────────────────────┬─────────────────────────┐
-   ▼ (并行分支 1)             ▼ (并行分支 2)             ▼ (并行分支 3)
-2a. LineageAgent          2b. JobLogSchemaAgent     2c. DirtyDataProfileAgent
-• 查上游 1~3 层表血缘       • 查本表及上游近 24h       • 在沙箱按时间/渠道/版本等
+   ▼ (并行节点 1)             ▼ (并行节点 2)             ▼ (并行节点 3)
+2a. lineage_agent         2b. job_log_schema_agent  2c. dirty_data_agent
+• 查上游 1~3 层表血缘       • 查本表及上游近 72h       • 在沙箱按时间/渠道/版本等
 • 逐层检查上游行数与状态     同步/ETL 任务运行日志       低基数维度做脱敏 GROUP BY
 • 锁定“异常首恶表”          • 查近期 DDL/Schema 变更    • 定位脏数据集中批次/渠道
    │                         │                         │
    └─────────────────────────┴─────────────────────────┘
-                             │ (CompletableFuture.allOf Fan-In 汇总)
+                             │ (Spring AI Alibaba Graph 原生 ParallelNode Fan-In 汇聚)
                              ▼
 3. synthesis_report (根因归因与方案生成)
    • 交叉验证三路证据（排除无关噪音，防止单一视角误判）
@@ -312,7 +312,7 @@ Agent 不直接调用底层 JDBC 或企业 API，而是统一调用标准 **MCP 
 * **值模式正则兜底**：即使列名不规范（如 `col_a`），对返回值执行正则扫描，命中 11 位手机号、18 位身份证、邮箱、银行卡号时自动掩码。
 
 ### 7.3 Agent 运行稳定性保护
-* **步数与重试上限**：`StateGraph` 内置 `maxTransitions` 熔断上限，`AgentLoopGuard` 控制单个 Agent 最大工具调用步数 `maxSteps = 8`；SQL 自愈最大重试 `maxRetries = 3`。
+* **步数与重试上限**：Spring AI Alibaba Graph `CompileConfig.recursionLimit` + `AlibabaGraphSupport` 递归超限强校验（映射为 `AGENT_LOOP_LIMIT_EXCEEDED`）；`AgentLoopGuard` 控制单个 Agent 最大工具调用步数 `maxSteps = 8`；SQL 自愈最大重试 `maxRetries = 3`。
 * **死循环检测**：`AgentLoopGuard` 检测连续重复调用相同 Tool 且参数完全一致时主动中断并抛出 `AGENT_LOOP_LIMIT_EXCEEDED`。
 * **Token 预算保护**：单次任务设定 Token 上限（如 30k tokens）；多模型自动降级路由列入后续 Roadmap。
 
@@ -503,13 +503,12 @@ CREATE INDEX idx_trace_step_run ON agent_trace_step(run_id, step_index);
 
 ## 10. 当前实现状态与演进 Roadmap
 
-### 已完成（v1.0 MVP — `main` 分支）
-* **底座、安全与 MCP 工具**：Maven 10 模块单向依赖架构、`demo-env` 模拟数仓与 5 类故障脚本、`qualipilot-guardrail`（JSqlParser AST + PII 脱敏 + AgentLoopGuard）、`qualipilot-spi`、`qualipilot-adapter-builtin`（标准 `AutoConfiguration.imports` 自动装配）、`qualipilot-adapter-examples`（DolphinScheduler / DataVines / OpenMetadata）、`qualipilot-mcp-server`（10 个标准 MCP Tools）。
-* **混合 RAG 与智能建规闭环**：`qualipilot-rag`（Markdown 切片 + PGVector 向量/全文 RRF 混合检索，无 `pgvector` 时自动降级全文检索）、`RuleGenerationGraphService`（自研 `StateGraph` + SQL 自愈回环 + `PostgresCheckpointStore` 人工审批）、`DqRuleEngineService` 规则巡检与告警触发。
-* **Multi-Agent 根因排查与交互**：`RootCauseAnalysisGraphService`（三路并行子 Agent + 证据汇聚 + 审批动作分发）、SSE 流式推送接口、通用 & DataVines Webhook Sidecar、零构建 `web-ui` 与 Knife4j 5.0 接口文档。
-* **可观测与评测骨架**：`AgentTraceService` 全链路步骤/Token/耗时落库、`EvalBenchmarkRunner`（5 类故障种子用例 + LLM-as-a-Judge 评分）以及核心单元测试套件。
+### 已完成（`feat/spring-ai-alibaba-graph` 分支）
+* **官方图编排迁移**：全面迁移至 `Spring Boot 3.5.8` + `Spring AI 1.1.2` + `Spring AI Alibaba Graph 1.1.2.4`（`spring-ai-alibaba-graph-core`），统一 MCP SDK 0.17.0 依赖，实现 `PostgresCheckpointSaver`（继承 `MemorySaver` 实现 `BaseCheckpointSaver` 持久化断点至 `agent_checkpoint` JSONB）、`AlibabaGraphSupport`（`GraphLifecycleListener` → SSE 事件桥接、递归上限熔断、`SpringAIJacksonStateSerializer` JavaTime 适配）及 Mermaid 拓扑图导出。
+* **原生并行 Multi-Agent 与建规闭环**：`RuleGenerationGraphService`（条件回环自愈 + `interruptBefore` + `updateState` 断点恢复）与 `RootCauseAnalysisGraphService`（原生三路并行 `lineage_agent` / `job_log_schema_agent` / `dirty_data_agent` Fan-Out & Fan-In 汇聚 + 审批动作分发），附带完整单元测试（`SpringAiAlibabaGraphTest` 等 18 项单测全部通过）。
+* **底座、安全、RAG 与交互**：Maven 10 模块单向依赖架构、`qualipilot-guardrail`、`qualipilot-spi`、`qualipilot-adapter-builtin`、`qualipilot-adapter-examples`、`qualipilot-mcp-server`、`qualipilot-rag`（可选 `pgvector` 自动降级全文检索）、零构建 `web-ui`、Knife4j 5.0 文档与 `qualipilot-eval` 评测骨架。
+* **双分支架构对照**：`main` 分支保留零图框架依赖的自研轻量 `StateGraph<S>` 实现，便于与本分支的官方 Spring AI Alibaba Graph 实现做深度对比。
 
 ### 演进规划（Roadmap）
-* **官方图编排框架分支**：提供基于 `Spring AI Alibaba Graph`（`spring-ai-alibaba-graph-core`）的图编排实现分支，便于与自研 `StateGraph` 进行架构对比与选型参考。
 * **缓存、限流与模型容灾**：基于预留的 Redis 接入语义缓存、分布式锁、模型调用限流与主备模型自动降级。
 * **可观测增强与评测扩展**：接入 OpenTelemetry Trace/Metrics 导出；将基准评测集从 5 类种子用例扩充至 30~50 条复杂变体并产出可视化对比报告。

@@ -1,7 +1,7 @@
 package com.qualipilot.web.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.qualipilot.agent.graph.StateGraph.ExecutionResult;
+import com.qualipilot.agent.graph.GraphExecutionResult;
 import com.qualipilot.agent.workflow.rca.RcaState;
 import com.qualipilot.agent.workflow.rca.RootCauseAnalysisGraphService;
 import com.qualipilot.common.exception.BizException;
@@ -47,7 +47,7 @@ public class IncidentRcaController {
 
     @Operation(summary = "启动 Multi-Agent 根因排查（同步返回结构化根因报告并挂起待审批）")
     @PostMapping("/{incidentId}/diagnose")
-    public Result<ExecutionResult<RcaState>> diagnose(@PathVariable Long incidentId) {
+    public Result<GraphExecutionResult<RcaState>> diagnose(@PathVariable Long incidentId) {
         DqIncidentEvent event = loadIncidentEvent(incidentId);
         return Result.ok(rcaGraphService.startDiagnosis(event, null));
     }
@@ -75,8 +75,8 @@ public class IncidentRcaController {
 
     @Operation(summary = "人工确认根因报告并分发告警通知/工单")
     @PostMapping("/rca/{threadId}/approve")
-    public Result<ExecutionResult<RcaState>> approveAction(@PathVariable String threadId,
-                                                           @Valid @RequestBody ApprovalSubmitReq req) {
+    public Result<GraphExecutionResult<RcaState>> approveAction(@PathVariable String threadId,
+                                                                @Valid @RequestBody ApprovalSubmitReq req) {
         ApprovalDecision decision = ApprovalDecision.builder()
                 .approved(req.isApproved())
                 .approver(req.getApprover())

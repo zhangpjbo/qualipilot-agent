@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.4.4</version>
+        <version>3.5.8</version>
         <relativePath/>
     </parent>
 
@@ -17,7 +17,7 @@
     <packaging>pom</packaging>
 
     <name>QualiPilot-Agent</name>
-    <description>开源企业级数据质量治理与异常根因排查 Multi-Agent 平台 (Spring AI + MCP)</description>
+    <description>开源企业级数据质量治理与异常根因排查 Multi-Agent 平台 (Spring AI + Spring AI Alibaba Graph + MCP)</description>
 
     <modules>
         <module>qualipilot-common</module>
@@ -38,24 +38,39 @@
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
-        <spring-ai.version>1.0.0</spring-ai.version>
-        <mybatis-plus.version>3.5.10.1</mybatis-plus.version>
+        <spring-ai.version>1.1.2</spring-ai.version>
+        <spring-ai-alibaba.version>1.1.2.4-security-fix</spring-ai-alibaba.version>
+        <mybatis-plus.version>3.5.12</mybatis-plus.version>
         <jsqlparser.version>4.9</jsqlparser.version>
         <hutool.version>5.8.35</hutool.version>
         <knife4j.version>5.0.0</knife4j.version>
-        <springdoc.version>2.8.6</springdoc.version>
+        <springdoc.version>2.8.13</springdoc.version>
         <pgvector.version>0.1.6</pgvector.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
-            <!-- Spring AI 1.0.0 GA BOM -->
+            <!-- Spring AI 1.1.2 GA BOM -->
             <dependency>
                 <groupId>org.springframework.ai</groupId>
                 <artifactId>spring-ai-bom</artifactId>
                 <version>${spring-ai.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+
+            <!-- Spring AI Alibaba Graph Core (官方多智能体状态图编排引擎) -->
+            <dependency>
+                <groupId>com.alibaba.cloud.ai</groupId>
+                <artifactId>spring-ai-alibaba-graph-core</artifactId>
+                <version>${spring-ai-alibaba.version}</version>
+                <exclusions>
+                    <!-- 避免覆盖 Spring AI 1.1.2 管理的 io.modelcontextprotocol.sdk 0.17.0 -->
+                    <exclusion>
+                        <groupId>io.modelcontextprotocol.sdk</groupId>
+                        <artifactId>mcp</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
 
             <!-- 内部模块统一版本管理 -->
@@ -126,7 +141,7 @@
                 <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
                 <version>${knife4j.version}</version>
             </dependency>
-            <!-- 固定 springdoc 2.8.6 以匹配 Spring Boot 3.4.x（搭配 Knife4j 5.0.0 UI） -->
+            <!-- 固定 springdoc 2.8.13 以匹配 Spring Boot 3.5.x（搭配 Knife4j 5.0.0 UI） -->
             <dependency>
                 <groupId>org.springdoc</groupId>
                 <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>

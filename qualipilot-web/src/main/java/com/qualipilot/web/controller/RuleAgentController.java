@@ -3,7 +3,7 @@ package com.qualipilot.web.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qualipilot.agent.engine.DqRuleEngineService;
 import com.qualipilot.agent.engine.DqRuleEngineService.RuleRunOutcome;
-import com.qualipilot.agent.graph.StateGraph.ExecutionResult;
+import com.qualipilot.agent.graph.GraphExecutionResult;
 import com.qualipilot.agent.workflow.rulegen.RuleGenState;
 import com.qualipilot.agent.workflow.rulegen.RuleGenerationGraphService;
 import com.qualipilot.common.result.Result;
@@ -43,8 +43,8 @@ public class RuleAgentController {
 
     @Operation(summary = "启动智能建规 Agent（同步返回挂起待审批的规则草稿）")
     @PostMapping("/generate")
-    public Result<ExecutionResult<RuleGenState>> startGenerate(@Valid @RequestBody RuleGenStartReq req) {
-        ExecutionResult<RuleGenState> res = ruleGenerationService.startRuleGeneration(
+    public Result<GraphExecutionResult<RuleGenState>> startGenerate(@Valid @RequestBody RuleGenStartReq req) {
+        GraphExecutionResult<RuleGenState> res = ruleGenerationService.startRuleGeneration(
                 req.getDatasourceId(), req.getTableName(), req.getUserRequirement(), null);
         return Result.ok(res);
     }
@@ -74,8 +74,8 @@ public class RuleAgentController {
 
     @Operation(summary = "人工审批并恢复断点，正式落库生效规则")
     @PostMapping("/generate/{threadId}/approve")
-    public Result<ExecutionResult<RuleGenState>> approve(@PathVariable String threadId,
-                                                         @Valid @RequestBody ApprovalSubmitReq req) {
+    public Result<GraphExecutionResult<RuleGenState>> approve(@PathVariable String threadId,
+                                                              @Valid @RequestBody ApprovalSubmitReq req) {
         ApprovalDecision decision = ApprovalDecision.builder()
                 .approved(req.isApproved())
                 .approver(req.getApprover())
